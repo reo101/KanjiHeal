@@ -3,6 +3,8 @@
   (:import android.app.Activity
            android.content.ActivityNotFoundException
            android.content.Intent
+           android.content.res.ColorStateList
+           android.graphics.Color
            android.net.Uri
            android.view.View$OnClickListener
            android.view.ViewGroup$LayoutParams
@@ -10,6 +12,9 @@
            android.widget.LinearLayout
            android.widget.LinearLayout$LayoutParams
            android.widget.ScrollView
+           android.widget.TableLayout
+           android.widget.TableRow
+           android.widget.TableRow$LayoutParams
            android.widget.TextView
            android.widget.Toast
            java.net.URLEncoder
@@ -19,6 +24,8 @@
 
 (def ^:private kanjidamage-search-url
   "https://www.kanjidamage.com/kanji/search?q=")
+
+(def ^:private kanji-grid-columns 3)
 
 (defn- selected-text [^Intent intent]
   (some-> intent
@@ -90,11 +97,22 @@
     (.setText (str "From: " text))
     (.setTextSize 16.0)))
 
+(defn- table-layout-params [margin]
+  (with-top-margin (match-width-wrap-height) margin))
+
+(defn- grid-cell-params [margin]
+  (doto (TableRow$LayoutParams.
+          0
+          ViewGroup$LayoutParams/WRAP_CONTENT
+          1.0)
+    (.setMargins 0 0 margin margin)))
+
 (defn- choice-button [^Activity activity ^String choice margin]
   (doto (Button. activity)
-    (.setLayoutParams
-      (with-top-margin (match-width-wrap-height) margin))
+    (.setLayoutParams (grid-cell-params margin))
+    (.setMinHeight (dp activity 72))
     (.setText choice)
+    (.setTextSize 24.0)
     (.setAllCaps false)
     (.setOnClickListener
       (reify View$OnClickListener
@@ -103,14 +121,30 @@
 
 (defn- cancel-button [^Activity activity margin]
   (doto (Button. activity)
-    (.setLayoutParams
-      (with-top-margin (match-width-wrap-height) margin))
+    (.setLayoutParams (table-layout-params margin))
     (.setText "Cancel")
+    (.setTextColor (Color/parseColor "#FFFFFF"))
+    (.setBackgroundTintList
+      (ColorStateList/valueOf (Color/parseColor "#C62828")))
     (.setAllCaps false)
     (.setOnClickListener
       (reify View$OnClickListener
         (onClick [_ _]
           (finish! activity))))))
+
+(defn- choice-row [^Activity activity row-choices spacing]
+  (let [^TableRow row (TableRow. activity)]
+    (doseq [choice row-choices]
+      (.addView row (choice-button activity choice spacing)))
+    row))
+
+(defn- choices-grid [^Activity activity choices margin spacing]
+  (let [^TableLayout grid (doto (TableLayout. activity)
+                            (.setStretchAllColumns true)
+                            (.setLayoutParams (table-layout-params margin)))]
+    (doseq [row-choices (partition-all kanji-grid-columns choices)]
+      (.addView grid (choice-row activity row-choices spacing)))
+    grid))
 
 (defn- selector-layout ^ScrollView [^Activity activity ^String text choices]
   (let [padding (dp activity 24)
@@ -121,8 +155,7 @@
         scroll-view (ScrollView. activity)]
     (.addView container (title-view activity))
     (.addView container (selection-view activity text spacing))
-    (doseq [choice choices]
-      (.addView container (choice-button activity choice spacing)))
+    (.addView container (choices-grid activity choices spacing spacing))
     (.addView container (cancel-button activity spacing))
     (.addView scroll-view container)
     scroll-view))
