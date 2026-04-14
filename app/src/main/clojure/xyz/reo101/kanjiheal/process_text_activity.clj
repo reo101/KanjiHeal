@@ -1,13 +1,16 @@
 (ns xyz.reo101.kanjiheal.process-text-activity
   (:require [clojure.string :as str])
   (:import android.app.Activity
-           android.app.AlertDialog$Builder
            android.content.ActivityNotFoundException
-           android.content.DialogInterface
-           android.content.DialogInterface$OnCancelListener
-           android.content.DialogInterface$OnClickListener
            android.content.Intent
            android.net.Uri
+           android.view.View$OnClickListener
+           android.view.ViewGroup$LayoutParams
+           android.widget.Button
+           android.widget.LinearLayout
+           android.widget.LinearLayout$LayoutParams
+           android.widget.ScrollView
+           android.widget.TextView
            android.widget.Toast
            java.net.URLEncoder
            java.util.LinkedHashSet
@@ -61,22 +64,72 @@
       (toast! activity "No browser found for KanjiDamage lookup")))
   (finish! activity))
 
+(defn- dp [^Activity activity amount]
+  (let [density (-> activity .getResources .getDisplayMetrics (.-density))]
+    (int (Math/round (* density amount)))))
+
+(defn- match-width-wrap-height []
+  (LinearLayout$LayoutParams.
+    ViewGroup$LayoutParams/MATCH_PARENT
+    ViewGroup$LayoutParams/WRAP_CONTENT))
+
+(defn- with-top-margin [^LinearLayout$LayoutParams params margin]
+  (.setMargins params 0 margin 0 0)
+  params)
+
+(defn- title-view [^Activity activity]
+  (doto (TextView. activity)
+    (.setLayoutParams (match-width-wrap-height))
+    (.setText "Choose kanji")
+    (.setTextSize 20.0)))
+
+(defn- selection-view [^Activity activity ^String text margin]
+  (doto (TextView. activity)
+    (.setLayoutParams
+      (with-top-margin (match-width-wrap-height) margin))
+    (.setText (str "From: " text))
+    (.setTextSize 16.0)))
+
+(defn- choice-button [^Activity activity ^String choice margin]
+  (doto (Button. activity)
+    (.setLayoutParams
+      (with-top-margin (match-width-wrap-height) margin))
+    (.setText choice)
+    (.setAllCaps false)
+    (.setOnClickListener
+      (reify View$OnClickListener
+        (onClick [_ _]
+          (open-and-finish! activity choice))))))
+
+(defn- cancel-button [^Activity activity margin]
+  (doto (Button. activity)
+    (.setLayoutParams
+      (with-top-margin (match-width-wrap-height) margin))
+    (.setText "Cancel")
+    (.setAllCaps false)
+    (.setOnClickListener
+      (reify View$OnClickListener
+        (onClick [_ _]
+          (finish! activity))))))
+
+(defn- selector-layout ^ScrollView [^Activity activity ^String text choices]
+  (let [padding (dp activity 24)
+        spacing (dp activity 12)
+        ^LinearLayout container (doto (LinearLayout. activity)
+                                  (.setOrientation LinearLayout/VERTICAL)
+                                  (.setPadding padding padding padding padding))
+        scroll-view (ScrollView. activity)]
+    (.addView container (title-view activity))
+    (.addView container (selection-view activity text spacing))
+    (doseq [choice choices]
+      (.addView container (choice-button activity choice spacing)))
+    (.addView container (cancel-button activity spacing))
+    (.addView scroll-view container)
+    scroll-view))
+
 (defn- show-kanji-selector! [^Activity activity ^String text choices]
-  (let [^"[Ljava.lang.CharSequence;" items (into-array CharSequence choices)
-        ^DialogInterface$OnClickListener on-click
-        (reify DialogInterface$OnClickListener
-          (onClick [_ _ which]
-            (open-and-finish! activity (nth choices which))))
-        ^DialogInterface$OnCancelListener on-cancel
-        (reify DialogInterface$OnCancelListener
-          (onCancel [_ _]
-            (finish! activity)))
-        ^AlertDialog$Builder builder (AlertDialog$Builder. activity)]
-    (.setTitle builder "Choose kanji")
-    (.setMessage builder text)
-    (.setItems builder items on-click)
-    (.setOnCancelListener builder on-cancel)
-    (.show builder)))
+  (let [^ScrollView selector (selector-layout activity text choices)]
+    (.setContentView activity selector)))
 
 (defn- handle-process-text! [^Activity activity ^Intent intent]
   (if-let [text (selected-text intent)]
@@ -92,7 +145,9 @@
       (finish! activity))))
 
 (defn on-create [^Activity activity _saved-instance-state]
+  (.setFinishOnTouchOutside activity true)
   (handle-process-text! activity (.getIntent activity)))
 
 (defn on-new-intent [^Activity activity ^Intent intent]
+  (.setIntent activity intent)
   (handle-process-text! activity intent))
