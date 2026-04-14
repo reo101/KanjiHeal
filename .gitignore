@@ -2,3 +2,12 @@
 result
 result-*
 /.direnv/
+
+# JVM
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+*.apk
+*.aab
