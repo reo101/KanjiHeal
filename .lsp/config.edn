@@ -1,0 +1,2 @@
+{:source-paths ["app/src/main/clojure"]
+ :linters {:clojure-lsp/unused-public-var {:level :off}}}
