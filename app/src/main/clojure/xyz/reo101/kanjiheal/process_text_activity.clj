@@ -7,6 +7,7 @@
            android.content.res.ColorStateList
            android.graphics.Color
            android.net.Uri
+           android.util.Log
            android.widget.CompoundButton$OnCheckedChangeListener
            android.view.View$OnClickListener
            android.view.ViewGroup$LayoutParams
@@ -20,13 +21,7 @@
            android.widget.TableRow$LayoutParams
            android.widget.TextView
            android.widget.Toast
-           java.io.BufferedInputStream
-           java.io.ByteArrayOutputStream
-           java.io.OutputStreamWriter
-           java.net.HttpURLConnection
-           java.net.ConnectException
            java.net.URLEncoder
-           java.net.URL
            java.util.LinkedHashSet
            java.lang.Character$UnicodeScript
            java.nio.charset.StandardCharsets))
@@ -34,14 +29,11 @@
 (def ^:private kanjidamage-search-url
   "https://www.kanjidamage.com/kanji/search?q=")
 
-(def ^:private ankiconnect-url
-  "http://127.0.0.1:8765/")
+(def ^:private log-tag
+  "KanjiHeal")
 
 (def ^:private ankidroid-package
   "com.ichi2.anki")
-
-(def ^:private ankiconnect-package
-  "com.kamwithk.ankiconnectandroid")
 
 (def ^:private anki-search-deck
   "日本語、放置::KanjiDamage")
@@ -97,20 +89,6 @@
 (defn- toast! [^Context context ^String message]
   (.show (Toast/makeText context message Toast/LENGTH_SHORT)))
 
-(defn- toast-on-ui! [^Activity activity ^String message]
-  (.runOnUiThread
-    activity
-    (reify Runnable
-      (run [_]
-        (toast! (.getApplicationContext activity) message)))))
-
-(defn- finish-on-ui! [^Activity activity]
-  (.runOnUiThread
-    activity
-    (reify Runnable
-      (run [_]
-        (finish! activity)))))
-
 (defn- open-kanjidamage! [^Activity activity ^String text]
   (let [intent (doto (Intent. Intent/ACTION_VIEW (search-uri text))
                  (.addCategory Intent/CATEGORY_BROWSABLE))]
@@ -122,11 +100,6 @@
     true
     (catch Exception _
       false)))
-
-(defn- launch-package! [^Activity activity ^String package-name]
-  (when-let [intent (.getLaunchIntentForPackage (.getPackageManager activity) package-name)]
-    (.startActivity activity intent)
-    true))
 
 (defn- preferred-target [^Activity activity]
   (.getString
@@ -146,94 +119,37 @@
 (defn- finish! [^Activity activity]
   (.finish activity))
 
-(defn- json-escape [^String text]
-  (-> text
-      (str/replace "\\" "\\\\")
-      (str/replace "\"" "\\\"")
-      (str/replace "\b" "\\b")
-      (str/replace "\f" "\\f")
-      (str/replace "\n" "\\n")
-      (str/replace "\r" "\\r")
-      (str/replace "\t" "\\t")))
-
-(defn- anki-search-query [^String text]
+(defn- ^String anki-search-query [^String text]
   (str "deck:" anki-search-deck
        " note:" anki-search-note
        " " anki-search-field ":" text))
 
-(defn- ankiconnect-gui-browse-body [^String text]
-  (str "{\"action\":\"guiBrowse\",\"version\":6,\"params\":{\"query\":\""
-       (json-escape (anki-search-query text))
-       "\"}}"))
+(defn- ankidroid-browser-uri ^Uri [^String text]
+  (Uri/parse
+    (str "anki://x-callback-url/browser?search="
+         (URLEncoder/encode (anki-search-query text) StandardCharsets/UTF_8))))
 
-(defn- read-stream ^String [stream]
-  (with-open [in (BufferedInputStream. stream)
-              out (ByteArrayOutputStream.)]
-    (let [buffer (byte-array 4096)]
-      (loop []
-        (let [read-count (.read in buffer)]
-          (when (pos? read-count)
-            (.write out buffer 0 read-count)
-            (recur)))))
-    (.toString out (.name StandardCharsets/UTF_8))))
-
-(defn- ankiconnect-request! ^String [^String body]
-  (let [^HttpURLConnection conn (.openConnection (URL. ankiconnect-url))]
-    (try
-      (.setConnectTimeout conn 3000)
-      (.setReadTimeout conn 3000)
-      (.setRequestMethod conn "POST")
-      (.setRequestProperty conn "Content-Type" "application/json")
-      (.setDoOutput conn true)
-      (with-open [writer (OutputStreamWriter. (.getOutputStream conn)
-                                              StandardCharsets/UTF_8)]
-        (.write writer body))
-      (let [code (.getResponseCode conn)
-            body-text (read-stream (if (<= 200 code 299)
-                                     (.getInputStream conn)
-                                     (.getErrorStream conn)))]
-        (when (or (not (<= 200 code 299))
-                  (and (str/includes? body-text "\"error\"")
-                       (not (str/includes? body-text "\"error\":null"))))
-          (throw (ex-info "AnkiConnect request failed"
-                          {:code code :body body-text})))
-        body-text)
-      (finally
-        (.disconnect conn)))))
-
-(defn- open-anki-browser! [^Activity activity ^String text]
+(defn- open-ankidroid! [^Activity activity ^String text]
   (when-not (package-installed? activity ankidroid-package)
     (throw (ex-info "AnkiDroid is not installed" {:package ankidroid-package})))
-  (when-not (package-installed? activity ankiconnect-package)
-    (throw (ex-info "AnkiConnect Android is not installed" {:package ankiconnect-package})))
-  (ankiconnect-request! (ankiconnect-gui-browse-body text)))
-
-(defn- prompt-ankiconnect-setup! [^Activity activity]
-  (.runOnUiThread
-    activity
-    (reify Runnable
-      (run [_]
-        (launch-package! activity ankiconnect-package)
-        (toast! (.getApplicationContext activity)
-                "Open AnkiConnect Android and press Start service")))))
-
-(defn- open-anki-and-finish! [^Activity activity ^String text]
-  (.start
-    (Thread.
-      (fn []
-        (try
-          (open-anki-browser! activity text)
-          (finish-on-ui! activity)
-          (catch ConnectException _
-            (prompt-ankiconnect-setup! activity)
-            (finish-on-ui! activity))
-          (catch Exception _
-            (toast-on-ui! activity "AnkiDroid lookup failed; check AnkiConnect setup")
-            (finish-on-ui! activity)))))))
+  (let [uri (ankidroid-browser-uri text)
+        intent (doto (Intent. Intent/ACTION_VIEW uri)
+                 (.addCategory Intent/CATEGORY_BROWSABLE)
+                 (.setPackage ankidroid-package))]
+    (Log/i log-tag (str "Opening AnkiDroid uri=" uri))
+    (.startActivity activity intent)))
 
 (defn- open-selection! [^Activity activity ^String text]
   (if (prefer-anki? activity)
-    (open-anki-and-finish! activity text)
+    (try
+      (open-ankidroid! activity text)
+      (catch ActivityNotFoundException _
+        (toast! activity "AnkiDroid browser is unavailable"))
+      (catch Exception e
+        (Log/e log-tag "Unexpected Anki lookup failure" e)
+        (toast! activity "AnkiDroid is not installed"))
+      (finally
+        (finish! activity)))
     (try
       (open-kanjidamage! activity text)
       (catch ActivityNotFoundException _
