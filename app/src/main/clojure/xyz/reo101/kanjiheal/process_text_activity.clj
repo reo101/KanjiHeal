@@ -9,6 +9,9 @@
            android.net.Uri
            android.util.Log
            android.widget.CompoundButton$OnCheckedChangeListener
+           android.widget.RadioButton
+           android.widget.RadioGroup
+           android.widget.RadioGroup$OnCheckedChangeListener
            android.view.View$OnClickListener
            android.view.ViewGroup$LayoutParams
            android.widget.Button
@@ -50,11 +53,23 @@
 (def ^:private preferred-target-key
   "preferred-target")
 
+(def ^:private preferred-card-filter-key
+  "preferred-card-filter")
+
 (def ^:private target-web
   "web")
 
 (def ^:private target-anki
   "anki")
+
+(def ^:private card-filter-any
+  "any")
+
+(def ^:private card-filter-write
+  "write")
+
+(def ^:private card-filter-read
+  "read")
 
 (def ^:private kanji-grid-columns 3)
 
@@ -116,23 +131,43 @@
       (.putString preferred-target-key target)
       .apply))
 
+(defn- preferred-card-filter [^Activity activity]
+  (.getString
+    (.getSharedPreferences activity prefs-name Context/MODE_PRIVATE)
+    preferred-card-filter-key
+    card-filter-any))
+
+(defn- set-preferred-card-filter! [^Activity activity ^String card-filter]
+  (-> (.getSharedPreferences activity prefs-name Context/MODE_PRIVATE)
+      .edit
+      (.putString preferred-card-filter-key card-filter)
+      .apply))
+
 (defn- finish! [^Activity activity]
   (.finish activity))
 
-(defn- ^String anki-search-query [^String text]
-  (str "deck:" anki-search-deck
-       " note:" anki-search-note
-       " " anki-search-field ":" text))
+(defn- ^String anki-card-filter-term [^Activity activity]
+  (case (preferred-card-filter activity)
+    "write" " card:Write"
+    "read" " card:Read"
+    ""))
 
-(defn- ankidroid-browser-uri ^Uri [^String text]
+(defn- ^String anki-search-query [^Activity activity ^String text]
+  (let [card-filter-suffix (anki-card-filter-term activity)]
+    (str "deck:" anki-search-deck
+         " note:" anki-search-note
+         " " anki-search-field ":" text
+         card-filter-suffix)))
+
+(defn- ankidroid-browser-uri ^Uri [^Activity activity ^String text]
   (Uri/parse
     (str "anki://x-callback-url/browser?search="
-         (URLEncoder/encode (anki-search-query text) StandardCharsets/UTF_8))))
+         (URLEncoder/encode (anki-search-query activity text) StandardCharsets/UTF_8))))
 
 (defn- open-ankidroid! [^Activity activity ^String text]
   (when-not (package-installed? activity ankidroid-package)
     (throw (ex-info "AnkiDroid is not installed" {:package ankidroid-package})))
-  (let [uri (ankidroid-browser-uri text)
+  (let [uri (ankidroid-browser-uri activity text)
         intent (doto (Intent. Intent/ACTION_VIEW uri)
                  (.addCategory Intent/CATEGORY_BROWSABLE)
                  (.setPackage ankidroid-package))]
@@ -201,6 +236,54 @@
         (onCheckedChanged [_ _ is-checked]
           (set-preferred-target! activity (if is-checked target-anki target-web)))))))
 
+(defn- card-filter-label [^Activity activity margin]
+  (doto (TextView. activity)
+    (.setLayoutParams
+      (with-top-margin (match-width-wrap-height) margin))
+    (.setText "Anki card type")
+    (.setTextSize 15.0)))
+
+(defn- radio-button-layout-params []
+  (LinearLayout$LayoutParams.
+    0
+    ViewGroup$LayoutParams/WRAP_CONTENT
+    1.0))
+
+(defn- filter-button-id [^String card-filter]
+  (case card-filter
+    "write" 1002
+    "read" 1003
+    1001))
+
+(defn- card-filter-from-id [checked-id]
+  (cond
+    (= checked-id 1002) card-filter-write
+    (= checked-id 1003) card-filter-read
+    :else card-filter-any))
+
+(defn- card-filter-button [^Activity activity checked-filter ^String card-filter ^String label]
+  (doto (RadioButton. activity)
+    (.setId (filter-button-id card-filter))
+    (.setLayoutParams (radio-button-layout-params))
+    (.setText label)
+    (.setChecked (= checked-filter card-filter))))
+
+(defn- card-filter-group [^Activity activity margin]
+  (let [checked-filter (preferred-card-filter activity)]
+    (doto (RadioGroup. activity)
+      (.setLayoutParams
+        (with-top-margin (match-width-wrap-height) margin))
+      (.setOrientation RadioGroup/HORIZONTAL)
+      (.addView (card-filter-button activity checked-filter card-filter-any "Any"))
+      (.addView (card-filter-button activity checked-filter card-filter-write "Write"))
+      (.addView (card-filter-button activity checked-filter card-filter-read "Read"))
+      (.check (filter-button-id checked-filter))
+      (.setOnCheckedChangeListener
+        (reify RadioGroup$OnCheckedChangeListener
+          (onCheckedChanged [_ _ checked-id]
+            (set-preferred-card-filter! activity
+                                        (card-filter-from-id checked-id))))))))
+
 (defn- table-layout-params [margin]
   (with-top-margin (match-width-wrap-height) margin))
 
@@ -260,6 +343,8 @@
     (.addView container (title-view activity))
     (.addView container (selection-view activity text spacing))
     (.addView container (target-switch activity spacing))
+    (.addView container (card-filter-label activity spacing))
+    (.addView container (card-filter-group activity (/ spacing 2)))
     (.addView container (choices-grid activity choices spacing spacing))
     (.addView container (cancel-button activity spacing))
     (.addView scroll-view container)
