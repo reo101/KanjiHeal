@@ -9,20 +9,45 @@
            android.util.Log
            com.goodanser.clj_android.runtime.ClojureActivity))
 
-(declare open-selection!)
+(declare open-selection!
+         show-selector!)
 
-(defn- open-ankidroid-or-preview! [^Activity activity ^String text]
+(defn- selector-choices [^String original-text]
+  (some-> original-text
+          support/kanji-choices
+          seq))
+
+(defn- show-selector! [^Activity activity ^String original-text]
+  (when-let [choices (selector-choices original-text)]
+    (selector/show-kanji-selector!
+      activity
+      (fn [selector-activity choice]
+        (open-selection! selector-activity choice original-text))
+      original-text
+      choices)))
+
+(defn- open-ankidroid-or-preview!
+  [^Activity activity ^String text ^String original-text]
   (if-let [preview-data (anki/lookup-ankidroid-preview activity text)]
     (do
-      (preview/show-ankidroid-preview! activity text preview-data)
+      (if (> (count (support/kanji-choices original-text)) 1)
+        (preview/show-ankidroid-preview!
+          activity
+          text
+          preview-data
+          "Back"
+          (fn [preview-activity]
+            (show-selector! preview-activity original-text)))
+        (preview/show-ankidroid-preview! activity text preview-data))
       :preview)
     (do
       (anki/open-ankidroid! activity text)
       :anki)))
 
-(defn- complete-ankidroid-flow! [^Activity activity ^String text]
+(defn- complete-ankidroid-flow!
+  [^Activity activity ^String text ^String original-text]
   (try
-    (when (= :anki (open-ankidroid-or-preview! activity text))
+    (when (= :anki (open-ankidroid-or-preview! activity text original-text))
       (support/finish! activity))
     (catch ActivityNotFoundException _
       (support/toast! activity "AnkiDroid browser is unavailable")
@@ -32,12 +57,15 @@
       (support/toast! activity "AnkiDroid is not installed")
       (support/finish! activity))))
 
-(defn- request-preview-permissions! [^ClojureActivity activity ^String text]
+(defn- request-preview-permissions!
+  [^ClojureActivity activity ^String text ^String original-text]
   (let [request-code (.registerPermissionCallback
                        activity
                        (fn [callback-activity _permissions _grant-results]
                          (if (anki/ankidroid-db-permission-granted? callback-activity)
-                           (complete-ankidroid-flow! callback-activity text)
+                           (complete-ankidroid-flow! callback-activity
+                                                     text
+                                                     original-text)
                            (do
                              (support/toast! callback-activity
                                              "Allow AnkiDroid DB access for previews")
@@ -54,18 +82,21 @@
     (finally
       (support/finish! activity))))
 
-(defn- open-selection! [^Activity activity ^String text]
+(defn- open-selection!
+  ([^Activity activity ^String text]
+   (open-selection! activity text text))
+  ([^Activity activity ^String text ^String original-text]
   (cond
     (not (support/prefer-anki? activity))
     (open-web-flow! activity text)
 
     (and (support/previewable-card-filter? activity)
          (seq (anki/missing-preview-permissions activity)))
-    (request-preview-permissions! activity text)
+    (request-preview-permissions! activity text original-text)
 
     :else
-    (complete-ankidroid-flow! activity text))
-  nil)
+    (complete-ankidroid-flow! activity text original-text))
+  nil))
 
 (defn- handle-process-text! [^Activity activity ^Intent intent]
   (if-let [text (support/selected-text intent)]
@@ -74,8 +105,8 @@
         0 (do
             (support/toast! activity "No kanji found in selection")
             (support/finish! activity))
-        1 (open-selection! activity (first choices))
-        (selector/show-kanji-selector! activity open-selection! text choices)))
+        1 (open-selection! activity (first choices) text)
+        (show-selector! activity text)))
     (do
       (support/toast! activity "No text received from selection")
       (support/finish! activity))))

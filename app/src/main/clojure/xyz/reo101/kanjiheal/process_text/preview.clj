@@ -159,7 +159,8 @@
                           nil)
     web-view))
 
-(defn preview-action-row [^Activity activity ^String text margin]
+(defn preview-action-row
+  [^Activity activity ^String text margin ^String secondary-label secondary-action]
   (let [^LinearLayout row (doto (LinearLayout. activity)
                             (.setOrientation LinearLayout/HORIZONTAL)
                             (.setLayoutParams
@@ -181,9 +182,9 @@
                                                         "AnkiDroid browser is unavailable"))
                                       (finally
                                         (support/finish! activity)))))))
-        ^Button close-button (doto (Button. activity)
+        ^Button secondary-button (doto (Button. activity)
                                (.setLayoutParams (button-layout-params))
-                               (.setText "Close")
+                               (.setText secondary-label)
                                (.setAllCaps false)
                                (.setTextColor (Color/parseColor "#FFFFFF"))
                                (.setBackgroundTintList
@@ -191,11 +192,11 @@
                                (.setOnClickListener
                                  (reify View$OnClickListener
                                    (onClick [_ _]
-                                     (support/finish! activity)))))]
-    (support/add-views! row open-button close-button)))
+                                     (secondary-action activity)))))]
+    (support/add-views! row open-button secondary-button)))
 
 (defn preview-layout ^LinearLayout
-  [^Activity activity ^String text {:keys [card-name answer]}]
+  [^Activity activity ^String text {:keys [card-name answer]} secondary-label secondary-action]
   (let [padding (support/dp activity 24)
         spacing (support/dp activity 12)
         ^LinearLayout container (doto (LinearLayout. activity)
@@ -212,7 +213,17 @@
                           (.setTextSize 20.0))
                         (preview-header activity text card-name spacing)
                         (preview-body activity answer spacing)
-                        (preview-action-row activity text spacing))))
+                        (preview-action-row activity text spacing
+                                            secondary-label
+                                            secondary-action))))
 
-(defn show-ankidroid-preview! [^Activity activity ^String text preview]
-  (.setContentView activity (preview-layout activity text preview)))
+(defn show-ankidroid-preview!
+  ([^Activity activity ^String text preview]
+   (show-ankidroid-preview! activity text preview "Close" support/finish!))
+  ([^Activity activity ^String text preview secondary-label secondary-action]
+   (.setContentView activity
+                    (preview-layout activity
+                                    text
+                                    preview
+                                    secondary-label
+                                    secondary-action))))
