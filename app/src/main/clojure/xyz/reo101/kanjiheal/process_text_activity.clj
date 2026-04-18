@@ -4,9 +4,12 @@
            android.content.ActivityNotFoundException
            android.content.Context
            android.content.Intent
+           android.content.pm.PackageManager
+           android.database.Cursor
            android.content.res.ColorStateList
            android.graphics.Color
            android.net.Uri
+           android.text.Html
            android.util.Log
            android.widget.CompoundButton$OnCheckedChangeListener
            android.widget.RadioButton
@@ -37,6 +40,9 @@
 
 (def ^:private ankidroid-package
   "com.ichi2.anki")
+
+(def ^:private ankidroid-db-permission
+  "com.ichi2.anki.permission.READ_WRITE_DATABASE")
 
 (def ^:private anki-search-deck
   "日本語、放置::KanjiDamage")
@@ -71,9 +77,12 @@
 (def ^:private card-filter-read
   "read")
 
+(def ^:private ankidroid-notes-uri
+  "content://com.ichi2.anki.flashcards/notes")
+
 (def ^:private kanji-grid-columns 3)
 
-(declare finish!)
+(declare finish! dp match-width-wrap-height with-top-margin)
 
 (defn- selected-text [^Intent intent]
   (some-> intent
@@ -159,10 +168,71 @@
          " " anki-search-field ":" text
          card-filter-suffix)))
 
+(defn- preferred-card-name [^Activity activity]
+  (case (preferred-card-filter activity)
+    "write" "Write"
+    "read" "Read"
+    nil))
+
+(defn- previewable-card-filter? [^Activity activity]
+  (some? (preferred-card-name activity)))
+
 (defn- ankidroid-browser-uri ^Uri [^Activity activity ^String text]
   (Uri/parse
     (str "anki://x-callback-url/browser?search="
          (URLEncoder/encode (anki-search-query activity text) StandardCharsets/UTF_8))))
+
+(defn- ankidroid-db-permission-granted? [^Activity activity]
+  (= PackageManager/PERMISSION_GRANTED
+     (.checkSelfPermission activity ankidroid-db-permission)))
+
+(defn- cursor-string [^Cursor cursor ^String column-name]
+  (let [column-index (.getColumnIndex cursor column-name)]
+    (when (<= 0 column-index)
+      (.getString cursor column-index))))
+
+(defn- ^CharSequence preview-html [^String html]
+  (Html/fromHtml html Html/FROM_HTML_MODE_COMPACT))
+
+(defn- ^String preview-text [^String html]
+  (-> (preview-html html)
+      str
+      (str/replace "\u00A0" " ")
+      (str/replace #"[ \t]+\n" "\n")
+      (str/replace #"\n{3,}" "\n\n")
+      str/trim))
+
+(defn- lookup-ankidroid-preview [^Activity activity ^String text]
+  (when (and (previewable-card-filter? activity)
+             (ankidroid-db-permission-granted? activity))
+    (let [query (str "deck:" anki-search-deck
+                     " note:" anki-search-note
+                     " " anki-search-field ":" text)
+          preferred-name (preferred-card-name activity)
+          resolver (.getContentResolver activity)]
+      (with-open [^Cursor note-cursor (.query resolver
+                                              (Uri/parse ankidroid-notes-uri)
+                                              (into-array String ["_id"])
+                                              query
+                                              nil
+                                              nil)]
+        (when (and note-cursor (.moveToFirst note-cursor))
+          (let [note-id (cursor-string note-cursor "_id")
+                cards-uri (Uri/parse (str ankidroid-notes-uri "/" note-id "/cards"))]
+            (when note-id
+              (with-open [^Cursor card-cursor (.query resolver
+                                                      cards-uri
+                                                      nil
+                                                      nil
+                                                      nil
+                                                      nil)]
+                (loop []
+                  (when (and card-cursor (.moveToNext card-cursor))
+                    (let [card-name (cursor-string card-cursor "card_name")]
+                      (if (= preferred-name card-name)
+                        {:card-name card-name
+                         :answer (cursor-string card-cursor "answer")}
+                        (recur)))))))))))))
 
 (defn- open-ankidroid! [^Activity activity ^String text]
   (when-not (package-installed? activity ankidroid-package)
@@ -174,17 +244,131 @@
     (Log/i log-tag (str "Opening AnkiDroid uri=" uri))
     (.startActivity activity intent)))
 
+(defn- button-layout-params [margin]
+  (LinearLayout$LayoutParams.
+    0
+    ViewGroup$LayoutParams/WRAP_CONTENT
+    1.0))
+
+(defn- with-end-margin [^LinearLayout$LayoutParams params margin]
+  (.setMargins params 0 0 (int margin) 0)
+  params)
+
+(defn- preview-header [^Activity activity ^String text ^String card-name margin]
+  (doto (TextView. activity)
+    (.setLayoutParams
+      (with-top-margin (match-width-wrap-height) margin))
+    (.setText (str text " • " card-name))
+    (.setTextSize 16.0)))
+
+(defn- preview-body [^Activity activity ^String answer-html margin]
+  (doto (TextView. activity)
+    (.setLayoutParams
+      (with-top-margin (match-width-wrap-height) margin))
+    (.setText (preview-text answer-html))
+    (.setTextSize 15.0)
+    (.setTextIsSelectable true)))
+
+(defn- preview-action-row [^Activity activity ^String text margin]
+  (let [^LinearLayout row (doto (LinearLayout. activity)
+                            (.setOrientation LinearLayout/HORIZONTAL)
+                            (.setLayoutParams
+                              (with-top-margin (match-width-wrap-height) margin)))
+        ^Button open-button (doto (Button. activity)
+                              (.setLayoutParams
+                                (with-end-margin (button-layout-params margin) (/ margin 2)))
+                              (.setText "Open in AnkiDroid")
+                              (.setAllCaps false)
+                              (.setOnClickListener
+                                (reify View$OnClickListener
+                                  (onClick [_ _]
+                                    (try
+                                      (open-ankidroid! activity text)
+                                      (catch ActivityNotFoundException _
+                                        (toast! activity "AnkiDroid browser is unavailable"))
+                                      (finally
+                                        (finish! activity)))))))
+        ^Button close-button (doto (Button. activity)
+                               (.setLayoutParams (button-layout-params 0))
+                               (.setText "Close")
+                               (.setAllCaps false)
+                               (.setTextColor (Color/parseColor "#FFFFFF"))
+                               (.setBackgroundTintList
+                                 (ColorStateList/valueOf (Color/parseColor "#C62828")))
+                               (.setOnClickListener
+                                 (reify View$OnClickListener
+                                   (onClick [_ _]
+                                     (finish! activity)))))]
+    (.addView row open-button)
+    (.addView row close-button)
+    row))
+
+(defn- preview-layout ^ScrollView [^Activity activity ^String text {:keys [card-name answer]}]
+  (let [padding (dp activity 24)
+        spacing (dp activity 12)
+        ^LinearLayout container (doto (LinearLayout. activity)
+                                  (.setOrientation LinearLayout/VERTICAL)
+                                  (.setPadding padding padding padding padding))
+        scroll-view (ScrollView. activity)]
+    (.addView container (doto (TextView. activity)
+                          (.setLayoutParams (match-width-wrap-height))
+                          (.setText "Anki preview")
+                          (.setTextSize 20.0)))
+    (.addView container (preview-header activity text card-name spacing))
+    (.addView container (preview-body activity answer spacing))
+    (.addView container (preview-action-row activity text spacing))
+    (.addView scroll-view container)
+    scroll-view))
+
+(defn- show-ankidroid-preview! [^Activity activity ^String text preview]
+  (.setContentView activity (preview-layout activity text preview)))
+
+(defn- open-ankidroid-or-preview! [^Activity activity ^String text]
+  (if-let [preview (lookup-ankidroid-preview activity text)]
+    (show-ankidroid-preview! activity text preview)
+    (do
+      (open-ankidroid! activity text)
+      (finish! activity))))
+
+(defn- request-ankidroid-db-permission! [^Activity activity ^String text]
+  (let [request-code (.registerPermissionCallback
+                       activity
+                       (fn [callback-activity _permissions grant-results]
+                         (let [granted? (and (pos? (alength grant-results))
+                                             (= PackageManager/PERMISSION_GRANTED
+                                                (aget grant-results 0)))]
+                           (if granted?
+                             (try
+                               (open-ankidroid-or-preview! callback-activity text)
+                               (catch ActivityNotFoundException _
+                                 (toast! callback-activity "AnkiDroid browser is unavailable"))
+                               (catch Exception e
+                                 (Log/e log-tag "Unexpected Anki lookup failure" e)
+                                 (toast! callback-activity "AnkiDroid lookup failed"))
+                               (finally
+                                 (when-not (lookup-ankidroid-preview callback-activity text)
+                                   (finish! callback-activity))))
+                             (do
+                               (toast! callback-activity "Allow AnkiDroid DB access for previews")
+                               (finish! callback-activity))))))]
+    (.requestPermissions activity
+                         (into-array String [ankidroid-db-permission])
+                         request-code)))
+
 (defn- open-selection! [^Activity activity ^String text]
   (if (prefer-anki? activity)
-    (try
-      (open-ankidroid! activity text)
-      (catch ActivityNotFoundException _
-        (toast! activity "AnkiDroid browser is unavailable"))
-      (catch Exception e
-        (Log/e log-tag "Unexpected Anki lookup failure" e)
-        (toast! activity "AnkiDroid is not installed"))
-      (finally
-        (finish! activity)))
+    (if (and (previewable-card-filter? activity)
+             (not (ankidroid-db-permission-granted? activity)))
+      (request-ankidroid-db-permission! activity text)
+      (try
+        (open-ankidroid-or-preview! activity text)
+        (catch ActivityNotFoundException _
+          (toast! activity "AnkiDroid browser is unavailable")
+          (finish! activity))
+        (catch Exception e
+          (Log/e log-tag "Unexpected Anki lookup failure" e)
+          (toast! activity "AnkiDroid is not installed")
+          (finish! activity))))
     (try
       (open-kanjidamage! activity text)
       (catch ActivityNotFoundException _
